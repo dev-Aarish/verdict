@@ -4,9 +4,9 @@
 // - Local dev: both unset → http://localhost:4000 (the local `npm run dev:api` server)
 const LOCAL_API_URL = "http://localhost:4000";
 
-const SSR_FETCH_TIMEOUT_MS = 2_500; // Cap SSR at 2.5s so SSR never blocks initial page load
+const SSR_FETCH_TIMEOUT_MS = 2_000; // Cap SSR at 2s so cold starts never stall initial page load
 const SSR_FETCH_RETRIES = 1;
-const SSR_RETRY_BACKOFF_MS = [300];
+const SSR_RETRY_BACKOFF_MS = [200];
 const TOKEN_KEY = "verdict_auth_token";
 const USER_KEY = "verdict_cached_user";
 
@@ -147,7 +147,12 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
     try {
       res = await fetch(url, init);
     } catch (error) {
-      if (attempt === attempts - 1) throw error;
+      // Do not retry timeouts during SSR — retrying a timed-out cold-start request
+      // doubles the blank-screen stall before handing off to the client.
+      const isTimeout =
+        error instanceof Error &&
+        (error.name === "TimeoutError" || error.name === "AbortError");
+      if (isTimeout || attempt === attempts - 1) throw error;
       continue;
     }
 

@@ -78,6 +78,8 @@ export const Route = createFileRoute("/profile/$username/")({
   staleTime: 30_000,
   gcTime: 1000 * 60 * 5,
   preloadStaleTime: 30_000,
+  pendingMs: 120,
+  pendingComponent: ProfileSkeleton,
   loaderDeps: () => ({}),
   loader: async ({ params }) => {
     try {
@@ -102,6 +104,53 @@ export const Route = createFileRoute("/profile/$username/")({
 });
 
 const MAX_ABOUT_LENGTH = 200;
+
+function ProfileSkeleton() {
+  return (
+    <div className="min-h-screen">
+      <TopBar />
+      <main className="mx-auto max-w-6xl px-5 py-8 md:px-6 md:py-12 animate-pulse">
+        <div className="flex flex-col items-center gap-5 text-center">
+          <div className="h-20 w-20 rounded-full bg-velvet ring-2 ring-brass/30 md:h-24 md:w-24" />
+          <div className="h-7 w-40 rounded bg-velvet" />
+          <div className="h-4 w-64 max-w-full rounded bg-velvet/70" />
+          <div className="flex gap-4">
+            <div className="h-3.5 w-16 rounded bg-velvet/60" />
+            <div className="h-3.5 w-20 rounded bg-velvet/60" />
+            <div className="h-3.5 w-16 rounded bg-velvet/60" />
+          </div>
+        </div>
+
+        <div className="hairline mt-10 pt-8 max-w-2xl mx-auto">
+          <div className="flex flex-col items-center justify-center gap-8 md:flex-row md:gap-14">
+            <div className="flex items-center gap-6">
+              <div className="h-14 w-16 rounded bg-velvet" />
+              <div className="flex gap-5">
+                <div className="h-10 w-12 rounded bg-velvet/70" />
+                <div className="h-10 w-12 rounded bg-velvet/70" />
+                <div className="h-10 w-12 rounded bg-velvet/70" />
+              </div>
+            </div>
+            <div className="h-44 w-44 rounded-full bg-velvet/60" />
+          </div>
+        </div>
+
+        <div className="hairline mt-10 pt-8">
+          <div className="h-6 w-36 rounded bg-velvet mb-6" />
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5">
+            {Array.from({ length: 10 }).map((_, i) => (
+              <div key={i} className="space-y-2">
+                <div className="aspect-2/3 rounded-sm bg-velvet" />
+                <div className="h-3.5 w-3/4 rounded bg-velvet/70" />
+                <div className="h-3 w-1/2 rounded bg-velvet/50" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}
 
 const SORT_OPTIONS: { value: SortMode; label: string }[] = [
   { value: "custom", label: "Custom order" },
@@ -754,14 +803,7 @@ function ProfilePage() {
   const posterSrc = (url: string | null) => (url && url !== "N/A" ? url : "/film-placeholder.svg");
 
   if (loading) {
-    return (
-      <div className="min-h-screen">
-        <TopBar />
-        <main className="mx-auto max-w-6xl px-6 py-12">
-          <p className="text-caption text-dust text-center py-24">Loading...</p>
-        </main>
-      </div>
-    );
+    return <ProfileSkeleton />;
   }
 
   if (!profileUser) {
@@ -1146,7 +1188,7 @@ function ProfilePage() {
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5">
-              {paginatedEntries.map((entry) => {
+              {paginatedEntries.map((entry, idx) => {
                 const movie = entry.movie;
                 if (!movie) return null;
                 return (
@@ -1160,7 +1202,8 @@ function ProfilePage() {
                         src={posterSrc(movie.posterUrl)}
                         alt={movie.title}
                         className="h-full w-full object-cover"
-                        loading="lazy"
+                        loading={idx < 5 ? "eager" : "lazy"}
+                        fetchPriority={idx < 5 ? "high" : undefined}
                         onError={(e) => {
                           e.currentTarget.src = "/film-placeholder.svg";
                         }}
