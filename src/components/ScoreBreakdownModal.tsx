@@ -52,7 +52,7 @@ export function ScoreBreakdownModal({
                 Calculated from three weighted parameters:
               </p>
               <div className="mono text-xs bg-ink/70 p-2.5 rounded border border-white/5 text-brass/90 text-center">
-                Score = (Diversity × 40%) + (Obscurity × 40%) + (Consistency × 20%)
+                Score = (Diversity × 40%) + (Obscurity × 40%) + (Range × 20%)
               </div>
 
               {/* 3 Parameter Cards */}
@@ -66,9 +66,9 @@ export function ScoreBreakdownModal({
                     <span className="text-xs text-dust">40% weight</span>
                   </div>
                   <p className="text-xs text-dust mt-1 leading-relaxed">
-                    Measures the variety and evenness of your watch history using genre distribution
-                    entropy, distinct director ratio, release decade breadth (from classic to contemporary),
-                    and international cinema representation.
+                    Measures the variety and evenness of what you watch using genre distribution
+                    entropy and director entropy — scale-invariant so revisiting favorite filmmakers
+                    in a larger library isn&apos;t unfairly penalized.
                   </p>
                 </div>
 
@@ -88,17 +88,18 @@ export function ScoreBreakdownModal({
                   </p>
                 </div>
 
-                {/* Consistency */}
+                {/* Range */}
                 <div className="rounded border border-dust/20 bg-ink/40 p-3">
                   <div className="flex items-center justify-between">
                     <span className="font-medium text-brass">
-                      Consistency · {tasteScore.breakdown.consistency}%
+                      Range · {tasteScore.breakdown.range ?? tasteScore.breakdown.consistency}%
                     </span>
                     <span className="text-xs text-dust">20% weight</span>
                   </div>
                   <p className="text-xs text-dust mt-1 leading-relaxed">
-                    Measures rating discernment based on standard deviation. Clustered, thoughtful
-                    evaluations score higher than erratic, extreme swings between 1s and 10s.
+                    Measures how evenly your cinema spans release decades and countries using
+                    normalized entropy. It rewards proportion rather than watch count — and your
+                    personal ratings never raise or lower your Taste Score.
                   </p>
                 </div>
               </div>

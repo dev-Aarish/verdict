@@ -12,7 +12,11 @@ import {
 import { like, sql, inArray, eq, and, or, asc, desc } from "drizzle-orm";
 import { requireAuth, optionalAuth, AuthRequest, updateCachedUser } from "../middleware/auth.js";
 import { toSafeUser } from "../lib/safe-user.js";
-import { computeTasteScoreFromEntries, type TasteBreakdown } from "./taste-score.js";
+import {
+  computeTasteScoreFromEntries,
+  isTasteBreakdownCurrent,
+  type TasteBreakdown,
+} from "./taste-score.js";
 import { computeTasteMatch, type TasteMatchResult } from "../lib/taste-match.js";
 
 export const usersRouter = Router();
@@ -140,14 +144,17 @@ usersRouter.get(["/:username/profile", "/profile/:username"], optionalAuth, asyn
       : Promise.resolve(null),
   ]);
 
-  // Resolve taste score
+  // Resolve taste score (recompute automatically if cached with an older formula version)
   let tasteScore: { score: number; breakdown: TasteBreakdown } | null = null;
   if (tasteScoreRow) {
     try {
-      tasteScore = {
-        score: tasteScoreRow.score,
-        breakdown: JSON.parse(tasteScoreRow.breakdownJson) as TasteBreakdown,
-      };
+      const parsed = JSON.parse(tasteScoreRow.breakdownJson) as unknown;
+      if (isTasteBreakdownCurrent(parsed)) {
+        tasteScore = {
+          score: tasteScoreRow.score,
+          breakdown: parsed,
+        };
+      }
     } catch {
       tasteScore = null;
     }

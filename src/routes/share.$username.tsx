@@ -51,7 +51,7 @@ function SharePage() {
     watched: { entries: WatchedEntryWithMovie[]; user: User | null };
     score: {
       score: number;
-      breakdown: { diversity: number; obscurity: number; consistency: number };
+      breakdown: { diversity: number; obscurity: number; range?: number; consistency: number };
     } | null;
     verdicts: VerdictWithUser[];
   } | null>(null);

@@ -2,7 +2,9 @@ import { describe, expect, it } from "bun:test";
 import { computeGenreDna, ZERO_DNA } from "../src/lib/genre-dna";
 import {
   computeDiversity,
-  computeConsistency,
+  computeRange,
+  isTasteBreakdownCurrent,
+  TASTE_SCORE_VERSION,
   parseBoxOffice,
   parseAwardsCount,
 } from "../server/src/routes/taste-score";
@@ -72,15 +74,55 @@ describe("Taste Score Engine", () => {
     expect(score).toBeLessThanOrEqual(100);
   });
 
-  it("computeConsistency scores 100 for single film or identical ratings", () => {
-    expect(computeConsistency([8])).toBe(100);
-    expect(computeConsistency([8, 8, 8, 8])).toBe(100);
+  it("computeRange returns 0 for 0 or 1 film", () => {
+    expect(computeRange([])).toBe(0);
+    expect(computeRange([{ country: "France", year: "1960" }])).toBe(0);
   });
 
-  it("computeConsistency penalizes chaotic swings", () => {
-    const clustered = computeConsistency([7, 8, 7, 8, 7, 8]);
-    const chaotic = computeConsistency([1, 10, 1, 10, 1, 10]);
-    expect(clustered).toBeGreaterThan(chaotic);
+  it("computeRange rewards balanced cross-era, cross-border cinema over volume", () => {
+    const curatedSmall = [
+      { country: "France", year: "1960" },
+      { country: "Japan", year: "1975" },
+      { country: "Iran", year: "1990" },
+      { country: "Korea", year: "2005" },
+      { country: "USA", year: "2018" },
+      { country: "Italy", year: "1982" },
+    ];
+    // 165 mostly recent US films with only a few outliers should NOT beat a diverse 6-film list
+    const homogenousLarge = [
+      ...Array.from({ length: 160 }, () => ({ country: "United States", year: "2018" })),
+      { country: "France", year: "1960" },
+      { country: "Japan", year: "1975" },
+      { country: "Korea", year: "2005" },
+      { country: "Italy", year: "1982" },
+      { country: "Iran", year: "1990" },
+    ];
+    expect(computeRange(curatedSmall)).toBeGreaterThan(85);
+    expect(computeRange(homogenousLarge)).toBeLessThan(20);
+    expect(computeRange(curatedSmall)).toBeGreaterThan(computeRange(homogenousLarge));
+  });
+
+  it("computeDiversity scales fairly for large libraries revisiting favorite directors", () => {
+    const films = [
+      ...Array.from({ length: 30 }, (_, i) => ({
+        genres: ["Drama", "Thriller", "Comedy", "Horror", "Sci-Fi"][i % 5],
+        director: `Director ${i % 15}`,
+      })),
+    ];
+    expect(computeDiversity(films)).toBeGreaterThan(70);
+  });
+
+  it("isTasteBreakdownCurrent detects legacy v1 cached payloads", () => {
+    expect(isTasteBreakdownCurrent({ diversity: 80, obscurity: 70, consistency: 90 })).toBe(false);
+    expect(
+      isTasteBreakdownCurrent({
+        diversity: 80,
+        obscurity: 70,
+        range: 85,
+        consistency: 85,
+        version: TASTE_SCORE_VERSION,
+      }),
+    ).toBe(true);
   });
 
   it("parseBoxOffice extracts correct numeric values", () => {

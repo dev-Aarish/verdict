@@ -980,7 +980,10 @@ function ProfilePage() {
                       [
                         { label: "Diversity", value: tasteScore.breakdown.diversity },
                         { label: "Obscurity", value: tasteScore.breakdown.obscurity },
-                        { label: "Consistency", value: tasteScore.breakdown.consistency },
+                        {
+                          label: "Range",
+                          value: tasteScore.breakdown.range ?? tasteScore.breakdown.consistency,
+                        },
                       ] as const
                     ).map((item) => (
                       <div key={item.label} className="flex flex-col items-center">

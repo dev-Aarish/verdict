@@ -422,10 +422,6 @@ moviesRouter.patch("/watched/:entryId", requireAuth, async (req: AuthRequest, re
     .returning()
     .then((r) => r[0]);
 
-  if (changes.rating !== undefined) {
-    await invalidateTasteScore(userId);
-  }
-
   res.json({ entry: updated });
 });
 

@@ -5,15 +5,41 @@ import { eq, inArray, sql } from "drizzle-orm";
 
 export const tasteScoreRouter = Router();
 
+export const TASTE_SCORE_VERSION = 2;
+
 export interface TasteBreakdown {
   diversity: number;
   obscurity: number;
+  range: number;
+  /** Legacy field retained for backward compatibility with the existing mobile app (mirrors `range`). */
   consistency: number;
+  version?: number;
 }
 
 export interface TasteScoreResult {
   score: number;
   breakdown: TasteBreakdown;
+}
+
+export function isTasteBreakdownCurrent(value: unknown): value is TasteBreakdown {
+  if (!value || typeof value !== "object") return false;
+  const bd = value as Partial<TasteBreakdown>;
+  return bd.version === TASTE_SCORE_VERSION && typeof bd.range === "number";
+}
+
+function computeNormalizedEntropy(counts: Record<string, number>, maxCategories: number): number {
+  const values = Object.values(counts);
+  const total = values.reduce((a, b) => a + b, 0);
+  if (total === 0 || values.length <= 1) return 0;
+
+  let entropy = 0;
+  for (const count of values) {
+    const p = count / total;
+    entropy -= p * Math.log(p);
+  }
+
+  const maxEntropy = Math.log(Math.max(2, maxCategories));
+  return Math.min(100, Math.round((entropy / maxEntropy) * 100));
 }
 
 export function computeDiversity(
@@ -28,9 +54,8 @@ export function computeDiversity(
   if (total === 0) return 0;
   if (total === 1) return 30; // A single film has baseline diversity, not 100%
 
-  // 1. Genre distribution & entropy (40% weight)
+  // 1. Genre distribution & entropy (60% weight)
   const genreCounts: Record<string, number> = {};
-  let totalGenreTags = 0;
   for (const m of allMovies) {
     const tags = (m.genres || "")
       .split(",")
@@ -38,66 +63,69 @@ export function computeDiversity(
       .filter(Boolean);
     for (const tag of tags) {
       genreCounts[tag] = (genreCounts[tag] || 0) + 1;
-      totalGenreTags++;
     }
   }
 
-  let genreEntropy = 0;
-  if (totalGenreTags > 0) {
-    for (const tag in genreCounts) {
-      const p = genreCounts[tag] / totalGenreTags;
-      genreEntropy -= p * Math.log(p);
-    }
-  }
   // Max entropy across ~16 common genres is ln(16) ≈ 2.77
-  const maxPossibleEntropy = Math.log(16);
+  const rawGenreEntropy = computeNormalizedEntropy(genreCounts, 16);
   const genreSpread = Math.min(
     100,
-    Math.round(
-      (genreEntropy / maxPossibleEntropy) *
-        100 *
-        Math.min(1, Object.keys(genreCounts).length / 5),
-    ),
+    Math.round(rawGenreEntropy * Math.min(1, Object.keys(genreCounts).length / 5)),
   );
 
-  // 2. Director variety (30% weight)
-  const uniqueDirectors = new Set(
-    allMovies.map((m) => m.director?.trim().toLowerCase()).filter(Boolean),
-  );
-  const directorRatio = uniqueDirectors.size / total;
-  const directorScore = Math.min(100, Math.round(directorRatio * 100));
+  // 2. Director variety via normalized entropy (40% weight)
+  // Scale-invariant so avid watchers who revisit favorite directors aren't unfairly penalized.
+  const directorCounts: Record<string, number> = {};
+  for (const m of allMovies) {
+    const director = m.director?.trim().toLowerCase();
+    if (!director) continue;
+    directorCounts[director] = (directorCounts[director] || 0) + 1;
+  }
+  const directorCap = Math.min(total, 15);
+  const directorScore = computeNormalizedEntropy(directorCounts, directorCap);
 
-  // 3. Era / Decade breadth (15% weight)
-  const uniqueDecades = new Set(
-    allMovies
-      .map((m) => {
-        const yr = parseInt(m.year || "", 10);
-        return Number.isFinite(yr) && yr > 1900 ? Math.floor(yr / 10) * 10 : null;
-      })
-      .filter((d): d is number => d !== null),
-  );
-  const decadeScore = Math.min(
-    100,
-    Math.round((uniqueDecades.size / Math.min(Math.max(total, 2), 6)) * 100),
-  );
+  return Math.round(genreSpread * 0.6 + directorScore * 0.4);
+}
 
-  // 4. Country / International breadth (15% weight)
-  const uniqueCountries = new Set(
-    allMovies.flatMap((m) =>
-      (m.country || "")
-        .split(",")
-        .map((c) => c.trim().toLowerCase())
-        .filter(Boolean),
-    ),
-  );
-  const countryScore = Math.min(
-    100,
-    Math.round((uniqueCountries.size / Math.min(Math.max(total, 2), 5)) * 100),
-  );
+/**
+ * Compute era & international Range (0–100) using Shannon entropy across
+ * release decades and countries. Scale-invariant and completely rating-agnostic:
+ * watching 165 films from one country/era still scores low, while a balanced
+ * cross-era, cross-border library scores high at any watch count.
+ */
+export function computeRange(
+  allMovies: {
+    country?: string | null;
+    year?: string | null;
+  }[],
+): number {
+  const total = allMovies.length;
+  if (total <= 1) return 0;
 
-  return Math.round(
-    genreSpread * 0.4 + directorScore * 0.3 + decadeScore * 0.15 + countryScore * 0.15,
-  );
+  // 1. Era / Decade breadth via entropy (50% weight, benchmarked against 6 decades)
+  const decadeCounts: Record<string, number> = {};
+  for (const m of allMovies) {
+    const yr = parseInt(m.year || "", 10);
+    if (!Number.isFinite(yr) || yr <= 1900) continue;
+    const decade = String(Math.floor(yr / 10) * 10);
+    decadeCounts[decade] = (decadeCounts[decade] || 0) + 1;
+  }
+  const decadeScore = computeNormalizedEntropy(decadeCounts, 6);
+
+  // 2. Country / International breadth via entropy (50% weight, benchmarked against 5 countries)
+  const countryCounts: Record<string, number> = {};
+  for (const m of allMovies) {
+    const countries = (m.country || "")
+      .split(",")
+      .map((c) => c.trim().toLowerCase())
+      .filter(Boolean);
+    for (const c of countries) {
+      countryCounts[c] = (countryCounts[c] || 0) + 1;
+    }
+  }
+  const countryScore = computeNormalizedEntropy(countryCounts, 5);
+
+  return Math.round(decadeScore * 0.5 + countryScore * 0.5);
 }
 
 export function parseBoxOffice(bo: string | null | undefined): number {
@@ -191,7 +219,7 @@ export function computeConsistency(ratings: number[]): number {
 export async function computeTasteScoreFromEntries(
   userId: string,
   entries: {
-    rating: number;
+    rating?: number;
     movieId: string;
     movie?: {
       id?: string;
@@ -207,7 +235,13 @@ export async function computeTasteScoreFromEntries(
   if (entries.length === 0) {
     const result: TasteScoreResult = {
       score: 0,
-      breakdown: { diversity: 0, obscurity: 0, consistency: 0 },
+      breakdown: {
+        diversity: 0,
+        obscurity: 0,
+        range: 0,
+        consistency: 0,
+        version: TASTE_SCORE_VERSION,
+      },
     };
     db.insert(tasteScores)
       .values({
@@ -240,16 +274,26 @@ export async function computeTasteScoreFromEntries(
   }[];
 
   const diversity = computeDiversity(allMovies);
-  const obscurity = await computeObscurity(userId, allMovies.map((m, i) => ({
-    id: m.id || entries[i].movieId,
-    boxOffice: m.boxOffice,
-    awards: m.awards,
-    country: m.country,
-  })));
-  const consistency = computeConsistency(entries.map((e) => e.rating));
+  const obscurity = await computeObscurity(
+    userId,
+    allMovies.map((m, i) => ({
+      id: m.id || entries[i].movieId,
+      boxOffice: m.boxOffice,
+      awards: m.awards,
+      country: m.country,
+    })),
+  );
+  const range = computeRange(allMovies);
 
-  const breakdown: TasteBreakdown = { diversity, obscurity, consistency };
-  const score = Math.round(diversity * 0.4 + obscurity * 0.4 + consistency * 0.2);
+  // Legacy `consistency` mirrors `range` so the existing mobile app continues to render cleanly.
+  const breakdown: TasteBreakdown = {
+    diversity,
+    obscurity,
+    range,
+    consistency: range,
+    version: TASTE_SCORE_VERSION,
+  };
+  const score = Math.round(diversity * 0.4 + obscurity * 0.4 + range * 0.2);
 
   db.insert(tasteScores)
     .values({
@@ -315,12 +359,15 @@ tasteScoreRouter.get("/:username/taste-score", async (req: Request, res: Respons
 
   if (existing) {
     try {
-      const breakdown = JSON.parse(existing.breakdownJson) as TasteBreakdown;
-      res.json({
-        score: existing.score,
-        breakdown,
-      });
-      return;
+      const breakdown = JSON.parse(existing.breakdownJson) as unknown;
+      if (isTasteBreakdownCurrent(breakdown)) {
+        res.json({
+          score: existing.score,
+          breakdown,
+        });
+        return;
+      }
+      // stale formula version — fall through to recompute
     } catch {
       // recompute if corrupt
     }

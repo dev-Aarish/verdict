@@ -1,10 +1,12 @@
 import { Router, Request, Response } from "express";
 import { db } from "../db/index.js";
-import { verdicts, users, follows, tasteScores } from "../db/schema.js";
-import { eq, and, desc, inArray } from "drizzle-orm";
+import { verdicts, users, follows, tasteScores, watchedEntries } from "../db/schema.js";
+import { eq, and, desc, inArray, sql } from "drizzle-orm";
 import { optionalAuth, AuthRequest } from "../middleware/auth.js";
 import { toSafeUser } from "../lib/safe-user.js";
-import { computeTasteScore } from "./taste-score.js";
+import { computeTasteScore, isTasteBreakdownCurrent } from "./taste-score.js";
+
+const LEADERBOARD_MIN_FILMS = 5;
 
 export const feedRouter = Router();
 
@@ -89,24 +91,52 @@ feedRouter.get("/leaderboard", async (_req: Request, res: Response) => {
 
   const nonTestUserIds = nonTestUsers.map((u) => u.id);
 
-  // Check which non-test users are missing from tasteScores
+  // Only rank accounts with at least LEADERBOARD_MIN_FILMS logged so 1-film accounts can't top the board.
+  const eligibleRows = await db
+    .select({
+      userId: watchedEntries.userId,
+      count: sql<number>`COUNT(*)`,
+    })
+    .from(watchedEntries)
+    .where(inArray(watchedEntries.userId, nonTestUserIds))
+    .groupBy(watchedEntries.userId);
+
+  const eligibleUserIds = eligibleRows
+    .filter((r) => Number(r.count) >= LEADERBOARD_MIN_FILMS)
+    .map((r) => r.userId);
+
+  if (eligibleUserIds.length === 0) {
+    res.json([]);
+    return;
+  }
+
+  // Recompute missing or stale-formula cached scores for eligible users
   const existingScores = await db
-    .select({ userId: tasteScores.userId })
+    .select({ userId: tasteScores.userId, breakdownJson: tasteScores.breakdownJson })
     .from(tasteScores)
-    .where(inArray(tasteScores.userId, nonTestUserIds));
+    .where(inArray(tasteScores.userId, eligibleUserIds));
 
-  const existingUserIds = new Set(existingScores.map((s) => s.userId));
-  const missingUserIds = nonTestUserIds.filter((id) => !existingUserIds.has(id));
+  const currentUserIds = new Set<string>();
+  for (const row of existingScores) {
+    try {
+      const parsed = JSON.parse(row.breakdownJson) as unknown;
+      if (isTasteBreakdownCurrent(parsed)) {
+        currentUserIds.add(row.userId);
+      }
+    } catch {
+      // treat corrupt JSON as stale
+    }
+  }
+  const staleUserIds = eligibleUserIds.filter((id) => !currentUserIds.has(id));
 
-  // Compute missing scores so every non-test user has a score
-  for (const userId of missingUserIds) {
+  for (const userId of staleUserIds) {
     await computeTasteScore(userId);
   }
 
   const scores = await db
     .select()
     .from(tasteScores)
-    .where(inArray(tasteScores.userId, nonTestUserIds))
+    .where(inArray(tasteScores.userId, eligibleUserIds))
     .orderBy(desc(tasteScores.score))
     .limit(50);
 

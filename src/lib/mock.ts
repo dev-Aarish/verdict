@@ -18,7 +18,7 @@ export interface Profile {
   joined: string;
   filmCount: number;
   tasteScore: number;
-  breakdown: { diversity: number; obscurity: number; consistency: number };
+  breakdown: { diversity: number; obscurity: number; range: number; consistency: number };
   verdicts: Verdict[];
   watched: Film[];
 }
@@ -28,7 +28,7 @@ export const sampleProfile: Profile = {
   joined: "Mar 2026",
   filmCount: 127,
   tasteScore: 87,
-  breakdown: { diversity: 82, obscurity: 91, consistency: 78 },
+  breakdown: { diversity: 82, obscurity: 91, range: 78, consistency: 78 },
   verdicts: [
     { id: "1", from: "mira_k", score: 9, quote: "Deep cuts but no heart.", when: "2h" },
     { id: "2", from: "otto", score: 6, quote: "Solid but predictable.", when: "6h" },

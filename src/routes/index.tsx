@@ -115,7 +115,7 @@ function Landing() {
             {
               n: "II.",
               t: "Receive the score",
-              b: "A Taste Score is calculated from diversity, obscurity, and consistency.",
+              b: "A Taste Score is calculated from diversity, obscurity, and range.",
             },
             {
               n: "III.",
