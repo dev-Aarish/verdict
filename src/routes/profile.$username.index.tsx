@@ -54,8 +54,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { WatchedEntryDialog } from "@/components/WatchedEntryDialog";
 import { AvatarPickerDialog } from "@/components/AvatarPickerDialog";
+import { NoteDialog, type NoteDialogItem } from "@/components/NoteDialog";
 import { avatarUrlFor } from "@/lib/avatar";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ArrowDown, ArrowUp, Pencil, Info, Sparkles, Check, X as XIcon } from "lucide-react";
 
 type SortMode = "custom" | "rating-desc" | "rating-asc" | "title-asc" | "recent";
@@ -161,11 +161,15 @@ function ProfilePage() {
   const [showRecommendModal, setShowRecommendModal] = useState(false);
   const [acceptedRecIds, setAcceptedRecIds] = useState<Set<string>>(new Set());
   const [dismissedRecIds, setDismissedRecIds] = useState<Set<string>>(new Set());
+  const [viewingNote, setViewingNote] = useState<NoteDialogItem | null>(null);
+  const [removedWatchlistKeys, setRemovedWatchlistKeys] = useState<Set<string>>(() => new Set());
+  const inFlightWatchlistDeletesRef = useRef<Set<string>>(new Set());
   const PAGE_SIZE = 20;
 
   // Keep local state in sync when loaderData updates (e.g. navigation or router.invalidate)
   const [syncedData, setSyncedData] = useState(initialData);
   if (initialData && initialData !== syncedData) {
+    const isDifferentUser = syncedData?.user?.username !== initialData.user?.username;
     setSyncedData(initialData);
     setProfileUser(initialData.user);
     setEntries(initialData.entries);
@@ -176,7 +180,44 @@ function ProfilePage() {
     setFollowCounts(initialData.followCounts);
     setTasteMatch(initialData.tasteMatch);
     setLoading(false);
+    if (isDifferentUser) {
+      setRemovedWatchlistKeys(new Set());
+    }
   }
+
+  // Prune confirmed-deleted watchlist keys once a fresh server response omits them
+  useEffect(() => {
+    if (!initialData || removedWatchlistKeys.size === 0) return;
+    const stillPresent = new Set<string>();
+    for (const entry of initialData.watchlist) {
+      stillPresent.add(entry.id);
+      stillPresent.add(entry.movieId);
+      if (entry.movie?.imdbId) stillPresent.add(entry.movie.imdbId);
+    }
+    const inFlight = inFlightWatchlistDeletesRef.current;
+    let changed = false;
+    const next = new Set(removedWatchlistKeys);
+    for (const key of removedWatchlistKeys) {
+      if (!inFlight.has(key) && !stillPresent.has(key)) {
+        next.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) {
+      setRemovedWatchlistKeys(next);
+    }
+  }, [initialData, removedWatchlistKeys]);
+
+  const visibleWatchlist = useMemo(() => {
+    if (!watchlist) return null;
+    if (removedWatchlistKeys.size === 0) return watchlist;
+    return watchlist.filter(
+      (e) =>
+        !removedWatchlistKeys.has(e.id) &&
+        !removedWatchlistKeys.has(e.movieId) &&
+        !(e.movie?.imdbId && removedWatchlistKeys.has(e.movie.imdbId)),
+    );
+  }, [watchlist, removedWatchlistKeys]);
 
   useEffect(() => {
     // Only fetch client-side if initialData was not provided by loader.
@@ -303,62 +344,163 @@ function ProfilePage() {
   };
 
   const handleWatchlistRemove = async (entryId: string) => {
-    // Optimistically remove from local state immediately
+    // Optimistically remove and guard against stale/in-flight profile reloads
+    const target = watchlist?.find((e) => e.id === entryId || e.movieId === entryId);
+    const entryKeys = [
+      entryId,
+      ...(target ? [target.id, target.movieId, target.movie?.imdbId] : []),
+    ].filter((k): k is string => Boolean(k));
+
+    setRemovedWatchlistKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of entryKeys) next.add(k);
+      return next;
+    });
+    for (const k of entryKeys) inFlightWatchlistDeletesRef.current.add(k);
+
     const prevList = watchlist;
-    setWatchlist((prev) => prev?.filter((e) => e.id !== entryId && e.movieId !== entryId) || []);
+    setWatchlist(
+      (prev) =>
+        prev?.filter(
+          (e) =>
+            e.id !== entryId &&
+            e.movieId !== entryId &&
+            (!target || (e.id !== target.id && e.movieId !== target.movieId)),
+        ) || [],
+    );
 
     try {
       await removeWatchlistFn({ data: { entryId } });
+      for (const k of entryKeys) inFlightWatchlistDeletesRef.current.delete(k);
       toast.success("Removed from watchlist");
       router.invalidate();
-    } catch (e: any) {
+    } catch (e: unknown) {
+      for (const k of entryKeys) inFlightWatchlistDeletesRef.current.delete(k);
+      const status = e instanceof ApiError ? e.status : (e as { status?: number })?.status;
+      const msg = e instanceof Error ? e.message : "";
       // If the backend returns 404 (not found), it is already gone from the database.
       // Retain the optimistic removal rather than reverting.
-      if (e?.status === 404 || e?.message?.includes("not found")) {
+      if (status === 404 || msg.toLowerCase().includes("not found")) {
         router.invalidate();
         return;
       }
       console.error("Failed to remove from watchlist", e);
-      toast.error(e?.message || "Failed to remove from watchlist");
+      toast.error(msg || "Failed to remove from watchlist");
+      setRemovedWatchlistKeys((prev) => {
+        const next = new Set(prev);
+        for (const k of entryKeys) next.delete(k);
+        return next;
+      });
       setWatchlist(prevList);
     }
   };
 
   const handleLogFromWatchlist = async () => {
     if (!logMovie?.movie) return;
-    const movie = logMovie.movie;
+    const target = logMovie;
+    const movie = target.movie!;
+    const rating = logRating[0];
+    const note = logNote.trim() || undefined;
+    const entryKeys = [target.id, target.movieId, movie.imdbId].filter((k): k is string =>
+      Boolean(k),
+    );
+
     setLogging(true);
     setLogError(null);
     try {
-      await addToWatchedFn({
-        data: {
-          imdbId: movie.imdbId,
-          title: movie.title,
-          year: movie.year || "",
-          posterUrl: movie.posterUrl,
-          rating: logRating[0],
-          note: logNote.trim() || undefined,
-        },
+      let addedRes: {
+        entry?: Omit<WatchedEntryWithMovie, "movie">;
+        movie?: WatchedEntryWithMovie["movie"];
+      } | null = null;
+
+      try {
+        addedRes = await addToWatchedFn({
+          data: {
+            imdbId: movie.imdbId,
+            title: movie.title,
+            year: movie.year || "",
+            posterUrl: movie.posterUrl,
+            rating,
+            note,
+          },
+        });
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : "Failed to log movie";
+        if (!msg.includes("already in watched")) {
+          throw e;
+        }
+      }
+
+      // Guard watchlist immediately so no in-flight or cached reload can restore the card
+      setRemovedWatchlistKeys((prev) => {
+        const next = new Set(prev);
+        for (const k of entryKeys) next.add(k);
+        return next;
       });
-      // Once logged, it leaves the queue
-      await removeWatchlistFn({ data: { entryId: logMovie.id } });
-      setWatchlist((prev) => prev?.filter((e) => e.id !== logMovie.id) || []);
+      for (const k of entryKeys) inFlightWatchlistDeletesRef.current.add(k);
+
+      setWatchlist(
+        (prev) =>
+          prev?.filter(
+            (e) =>
+              e.id !== target.id &&
+              e.movieId !== target.movieId &&
+              e.movie?.imdbId !== movie.imdbId,
+          ) || [],
+      );
+
+      // Reflect the newly logged film in Watched Films immediately
+      if (addedRes?.entry) {
+        const newEntry: WatchedEntryWithMovie = {
+          ...addedRes.entry,
+          movie: addedRes.movie ?? movie,
+        };
+        setEntries((prev) => {
+          if (!prev) return [newEntry];
+          if (
+            prev.some((e) => e.id === newEntry.id || e.movie?.imdbId === movie.imdbId)
+          ) {
+            return prev;
+          }
+          return [...prev, newEntry];
+        });
+      }
+
+      // Once logged, remove it from the queue on the server (ignore 404 if already gone)
+      try {
+        await removeWatchlistFn({ data: { entryId: target.id } });
+      } catch (removeErr: unknown) {
+        const status =
+          removeErr instanceof ApiError
+            ? removeErr.status
+            : (removeErr as { status?: number })?.status;
+        const msg = removeErr instanceof Error ? removeErr.message : "";
+        if (status !== 404 && !msg.toLowerCase().includes("not found")) {
+          // Real delete failure — revert watchlist removal so UI matches server state
+          setRemovedWatchlistKeys((prev) => {
+            const next = new Set(prev);
+            for (const k of entryKeys) next.delete(k);
+            return next;
+          });
+          setWatchlist((prev) => {
+            if (!prev) return [target];
+            if (prev.some((e) => e.id === target.id || e.movieId === target.movieId)) {
+              return prev;
+            }
+            return [target, ...prev];
+          });
+          throw removeErr;
+        }
+      } finally {
+        for (const k of entryKeys) inFlightWatchlistDeletesRef.current.delete(k);
+      }
+
       setLogMovie(null);
       setLogRating([7]);
       setLogNote("");
       router.invalidate();
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "Failed to log movie";
-      if (msg.includes("already in watched")) {
-        // Already watched — just clear it from the queue
-        await removeWatchlistFn({ data: { entryId: logMovie.id } });
-        setWatchlist((prev) => prev?.filter((e) => e.id !== logMovie.id) || []);
-        setLogMovie(null);
-        setLogRating([7]);
-        setLogNote("");
-        router.invalidate();
-        return;
-      }
       setLogError(msg);
     } finally {
       setLogging(false);
@@ -406,8 +548,23 @@ function ProfilePage() {
         decrementRecommendationCount();
       }
 
-      // 2. Add to local watchlist queue immediately
+      // 2. Add to local watchlist queue immediately (un-hide if previously removed in this session)
       if (rec.movie) {
+        const movieImdbId = rec.movie.imdbId;
+        setRemovedWatchlistKeys((prev) => {
+          if (
+            !prev.has(rec.id) &&
+            !prev.has(rec.movieId) &&
+            !(movieImdbId && prev.has(movieImdbId))
+          ) {
+            return prev;
+          }
+          const next = new Set(prev);
+          next.delete(rec.id);
+          next.delete(rec.movieId);
+          if (movieImdbId) next.delete(movieImdbId);
+          return next;
+        });
         setWatchlist((prev) => {
           if (!prev) {
             return [
@@ -1031,20 +1188,22 @@ function ProfilePage() {
                         </p>
                       )}
                       {entry.note && (
-                        <TooltipProvider delayDuration={200}>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <p className="text-caption text-paper/70 text-[0.6rem] italic mt-1 leading-snug line-clamp-2 cursor-help">
-                                "{entry.note}"
-                              </p>
-                            </TooltipTrigger>
-                            <TooltipContent className="max-w-xs border border-white/15 bg-velvet px-3 py-2 text-paper shadow-xl">
-                              <p className="text-xs leading-snug italic whitespace-pre-line">
-                                {entry.note}
-                              </p>
-                            </TooltipContent>
-                          </Tooltip>
-                        </TooltipProvider>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setViewingNote({
+                              title: movie.title,
+                              subtitle: [movie.year, `${entry.rating}/10`]
+                                .filter(Boolean)
+                                .join(" · "),
+                              note: entry.note!,
+                            })
+                          }
+                          aria-label={`Read full note for ${movie.title}`}
+                          className="block w-full text-left text-caption text-paper/70 text-[0.6rem] italic mt-1 leading-snug line-clamp-2 cursor-pointer hover:text-paper transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-brass/50 rounded-sm"
+                        >
+                          &ldquo;{entry.note}&rdquo;
+                        </button>
                       )}
                     </div>
                     {isOwn && (
@@ -1334,7 +1493,7 @@ function ProfilePage() {
         <section className="hairline mt-10 pt-8">
           <div className="flex items-center justify-between mb-6">
             <h2 className="text-card-title text-paper">Worth Your Time</h2>
-            {isOwn && (watchlist?.length ?? 0) > 0 && (
+            {isOwn && (visibleWatchlist?.length ?? 0) > 0 && (
               <Link
                 to="/search"
                 className="text-caption text-brass/70 hover:text-brass transition-colors"
@@ -1344,7 +1503,7 @@ function ProfilePage() {
             )}
           </div>
 
-          {!watchlist || watchlist.length === 0 ? (
+          {!visibleWatchlist || visibleWatchlist.length === 0 ? (
             <div className="text-center py-12">
               <p className="text-caption text-dust mb-6">
                 Nothing on the queue — films saved to watch for later.
@@ -1360,7 +1519,7 @@ function ProfilePage() {
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 md:grid-cols-4 lg:grid-cols-5">
-              {watchlist.map((entry) => {
+              {visibleWatchlist.map((entry) => {
                 const movie = entry.movie;
                 if (!movie) return null;
                 return (
@@ -1479,6 +1638,8 @@ function ProfilePage() {
           targetUser={profileUser}
         />
       )}
+
+      <NoteDialog item={viewingNote} onOpenChange={(open) => !open && setViewingNote(null)} />
     </div>
   );
 }

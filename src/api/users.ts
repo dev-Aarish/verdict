@@ -21,7 +21,9 @@ export interface UserProfileData {
 }
 
 export function getUserProfileFn({ data }: { data: { username: string } }) {
-  return apiFetch<UserProfileData>(`/users/${data.username}/profile`);
+  return apiFetch<UserProfileData>(`/users/${data.username}/profile`, {
+    ...(typeof window !== "undefined" ? { cache: "no-store" } : {}),
+  });
 }
 
 export function searchUsersFn({ data }: { data: { query: string } }) {

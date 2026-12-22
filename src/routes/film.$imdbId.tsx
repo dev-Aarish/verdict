@@ -10,6 +10,7 @@ import { dicebearAvatar } from "@/lib/avatar";
 import { formatRuntime } from "@/lib/utils";
 import type { FilmPage, CastMember } from "@/lib/types";
 import { RecommendDialog } from "@/components/RecommendDialog";
+import { NoteDialog, type NoteDialogItem } from "@/components/NoteDialog";
 import { Sparkles } from "lucide-react";
 
 export const Route = createFileRoute("/film/$imdbId")({
@@ -36,6 +37,7 @@ function FilmPage() {
   const [watchlistBusy, setWatchlistBusy] = useState(false);
   const [enrichedCast, setEnrichedCast] = useState<CastMember[] | null>(null);
   const [recommendOpen, setRecommendOpen] = useState(false);
+  const [viewingNote, setViewingNote] = useState<NoteDialogItem | null>(null);
 
   useEffect(() => {
     setEnrichedCast(null);
@@ -448,9 +450,23 @@ function FilmPage() {
                         <span className="text-sm text-dust">Deleted user</span>
                       )}
                       {c.note && (
-                        <p className="text-caption text-dust text-xs mt-0.5 italic truncate">
-                          "{c.note}"
-                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setViewingNote({
+                              title: movie.title,
+                              subtitle: [
+                                c.user ? `@${c.user.username}` : "Deleted user",
+                                `${c.rating}/10`,
+                              ].join(" · "),
+                              note: c.note!,
+                            })
+                          }
+                          aria-label={`Read full note by ${c.user?.username || "Deleted user"}`}
+                          className="block max-w-full text-left text-caption text-dust text-xs mt-0.5 italic truncate cursor-pointer hover:text-paper transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-brass/50 rounded-sm"
+                        >
+                          &ldquo;{c.note}&rdquo;
+                        </button>
                       )}
                     </div>
                   </div>
@@ -473,6 +489,8 @@ function FilmPage() {
         onOpenChange={setRecommendOpen}
         movie={movie}
       />
+
+      <NoteDialog item={viewingNote} onOpenChange={(open) => !open && setViewingNote(null)} />
     </div>
   );
 }
