@@ -92,4 +92,34 @@ test.describe("Film page watchlist toggle", () => {
       page.getByRole("button", { name: /Worth your time\? Add to watchlist/ }),
     ).toBeVisible({ timeout: 10_000 });
   });
+
+  test("logs a watchlisted film directly from the film page and removes it from watchlist", async ({
+    page,
+  }) => {
+    const user = makeUser("filmlog");
+    await signup(page, user);
+
+    await searchFilms(page, "The Dark Knight");
+    await page.locator("main img[alt]").first().click();
+    await expect(page.getByRole("heading", { name: "The Dark Knight" })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await page.getByRole("button", { name: /Worth your time\? Add to watchlist/ }).click();
+    await expect(page.getByRole("button", { name: /On your watchlist — remove/ })).toBeVisible({
+      timeout: 10_000,
+    });
+
+    await page.getByRole("button", { name: /^Log it$/i }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: /^Log it$/i }).click();
+
+    await expect(page.getByRole("button", { name: /Logged · \d+\/10/i })).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(
+      page.getByRole("button", { name: /Worth your time\? Add to watchlist/ }),
+    ).toBeVisible({ timeout: 10_000 });
+  });
 });

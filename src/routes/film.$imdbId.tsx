@@ -3,15 +3,18 @@ import { useEffect, useState } from "react";
 import { ErrorScreen } from "@/components/ErrorScreen";
 import { TopBar } from "@/components/TopBar";
 import { Stamp } from "@/components/Stamp";
-import { getFilmFn } from "@/api/movies";
+import { getFilmFn, addToWatchedFn, getCurrentUserWatchedFn } from "@/api/movies";
 import { addToWatchlistFn, removeWatchlistFn, getCurrentUserWatchlistFn } from "@/api/watchlist";
+import { ApiError } from "@/api/client";
 import { useUser } from "@/lib/user-context";
 import { dicebearAvatar } from "@/lib/avatar";
 import { formatRuntime } from "@/lib/utils";
 import type { FilmPage, CastMember } from "@/lib/types";
 import { RecommendDialog } from "@/components/RecommendDialog";
 import { NoteDialog, type NoteDialogItem } from "@/components/NoteDialog";
+import { WatchedEntryDialog } from "@/components/WatchedEntryDialog";
 import { Sparkles } from "lucide-react";
+import { toast } from "sonner";
 
 export const Route = createFileRoute("/film/$imdbId")({
   head: ({ params }) => ({
@@ -35,6 +38,12 @@ function FilmPage() {
   const [loading, setLoading] = useState(true);
   const [watchlistEntryId, setWatchlistEntryId] = useState<string | null>(null);
   const [watchlistBusy, setWatchlistBusy] = useState(false);
+  const [watchedRating, setWatchedRating] = useState<number | null>(null);
+  const [logOpen, setLogOpen] = useState(false);
+  const [logRating, setLogRating] = useState(7);
+  const [logNote, setLogNote] = useState("");
+  const [logError, setLogError] = useState<string | null>(null);
+  const [logging, setLogging] = useState(false);
   const [enrichedCast, setEnrichedCast] = useState<CastMember[] | null>(null);
   const [recommendOpen, setRecommendOpen] = useState(false);
   const [viewingNote, setViewingNote] = useState<NoteDialogItem | null>(null);
@@ -102,14 +111,124 @@ function FilmPage() {
   }, [imdbId]);
 
   useEffect(() => {
+    setWatchlistEntryId(null);
+    setWatchedRating(null);
+    setLogOpen(false);
     if (!user) return;
+    let cancelled = false;
     getCurrentUserWatchlistFn()
       .then((res) => {
+        if (cancelled) return;
         const match = res.entries.find((e) => e.movie?.imdbId === imdbId);
         setWatchlistEntryId(match ? match.id : null);
       })
       .catch(() => {});
+    getCurrentUserWatchedFn()
+      .then((res) => {
+        if (cancelled) return;
+        const match = res.entries?.find(
+          (e: { imdbId: string; rating: number }) => e.imdbId === imdbId,
+        );
+        setWatchedRating(match ? match.rating : null);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [user, imdbId]);
+
+  const handleLogMovie = async () => {
+    if (!user || !data || logging) return;
+    const movie = data.movie;
+    const currentWatchlistId = watchlistEntryId;
+    setLogging(true);
+    setLogError(null);
+    try {
+      let alreadyWatched = false;
+      try {
+        await addToWatchedFn({
+          data: {
+            imdbId: movie.imdbId,
+            title: movie.title,
+            year: movie.year || "",
+            posterUrl: movie.posterUrl,
+            rating: logRating,
+            note: logNote.trim() || undefined,
+          },
+        });
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : "Failed to log movie";
+        if (msg.toLowerCase().includes("already in watched")) {
+          alreadyWatched = true;
+        } else {
+          throw e;
+        }
+      }
+
+      let watchlistRemoveFailed = false;
+      if (currentWatchlistId) {
+        try {
+          await removeWatchlistFn({ data: { entryId: currentWatchlistId } });
+          setWatchlistEntryId(null);
+        } catch (removeErr: unknown) {
+          const status =
+            removeErr instanceof ApiError
+              ? removeErr.status
+              : (removeErr as { status?: number })?.status;
+          const msg = removeErr instanceof Error ? removeErr.message : "";
+          if (status === 404 || msg.toLowerCase().includes("not found")) {
+            setWatchlistEntryId(null);
+          } else {
+            watchlistRemoveFailed = true;
+            console.error("Failed to remove logged film from watchlist", removeErr);
+          }
+        }
+      }
+
+      if (!alreadyWatched) {
+        setWatchedRating(logRating);
+        if (watchlistRemoveFailed) {
+          toast.error(
+            `Logged "${movie.title}" (${logRating}/10), but couldn't remove it from your watchlist`,
+          );
+        } else {
+          toast.success(`Logged "${movie.title}" (${logRating}/10)`);
+        }
+      } else {
+        getCurrentUserWatchedFn()
+          .then((res) => {
+            const match = res.entries?.find(
+              (e: { imdbId: string; rating: number }) => e.imdbId === imdbId,
+            );
+            setWatchedRating(match ? match.rating : logRating);
+          })
+          .catch(() => {});
+        if (watchlistRemoveFailed) {
+          toast.error(
+            `"${movie.title}" is already logged, but couldn't remove it from your watchlist`,
+          );
+        } else {
+          toast.success(
+            currentWatchlistId
+              ? `"${movie.title}" was already logged — removed from watchlist`
+              : `"${movie.title}" is already logged`,
+          );
+        }
+      }
+
+      setLogOpen(false);
+      setLogRating(7);
+      setLogNote("");
+      getFilmFn({ data: { imdbId } })
+        .then(setData)
+        .catch(() => {});
+      router.invalidate();
+    } catch (e: unknown) {
+      setLogError(e instanceof Error ? e.message : "Failed to log movie");
+    } finally {
+      setLogging(false);
+    }
+  };
 
   const toggleWatchlist = async () => {
     if (!user || !data || watchlistBusy) return;
@@ -267,11 +386,11 @@ function FilmPage() {
             )}
 
             {user && (
-              <div className="mt-8 flex flex-wrap items-center gap-3">
+              <div className="mt-8 flex w-full flex-col items-stretch gap-3 sm:w-auto sm:items-start">
                 <button
                   onClick={toggleWatchlist}
                   disabled={watchlistBusy}
-                  className={`border px-5 py-2 text-caption tracking-widest uppercase font-mono transition-colors disabled:opacity-50 cursor-pointer ${
+                  className={`w-full border px-5 py-2 text-center text-caption tracking-widest uppercase font-mono transition-colors disabled:opacity-50 cursor-pointer sm:w-auto ${
                     watchlistEntryId
                       ? "border-brass/60 bg-brass/10 text-brass"
                       : "border-brass/50 text-brass hover:bg-brass hover:text-ink"
@@ -282,13 +401,33 @@ function FilmPage() {
                     : "Worth your time? Add to watchlist"}
                 </button>
 
-                <button
-                  onClick={() => setRecommendOpen(true)}
-                  className="flex items-center gap-2 border border-dust/30 px-4 py-2 text-caption tracking-widest uppercase font-mono text-dust hover:text-paper hover:border-dust/60 transition-colors cursor-pointer"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-brass" />
-                  Recommend to Friend
-                </button>
+                <div className="flex w-full flex-wrap items-stretch gap-3 sm:w-auto">
+                  <button
+                    onClick={() => {
+                      if (watchedRating !== null) return;
+                      setLogRating(7);
+                      setLogNote("");
+                      setLogError(null);
+                      setLogOpen(true);
+                    }}
+                    disabled={watchedRating !== null}
+                    className={`flex-1 whitespace-nowrap border px-4 py-2 text-center text-caption tracking-widest uppercase font-mono transition-colors sm:flex-none ${
+                      watchedRating !== null
+                        ? "border-brass/30 bg-brass/15 text-brass/80 cursor-default"
+                        : "border-brass bg-brass text-ink hover:bg-brass/90 cursor-pointer"
+                    }`}
+                  >
+                    {watchedRating !== null ? `Logged · ${watchedRating}/10` : "Log it"}
+                  </button>
+
+                  <button
+                    onClick={() => setRecommendOpen(true)}
+                    className="flex shrink-0 items-center justify-center gap-2 whitespace-nowrap border border-dust/30 px-4 py-2 text-caption tracking-widest uppercase font-mono text-dust hover:text-paper hover:border-dust/60 transition-colors cursor-pointer"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-brass" />
+                    Recommend to Friend
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -483,6 +622,29 @@ function FilmPage() {
           )}
         </section>
       </main>
+
+      <WatchedEntryDialog
+        open={logOpen}
+        onOpenChange={(open) => {
+          setLogOpen(open);
+          if (!open) setLogError(null);
+        }}
+        title={movie.title}
+        subtitle={`${movie.year || ""}${movie.year ? " · " : ""}${
+          watchlistEntryId ? "Log it to your watched list" : "Rate your experience"
+        }`}
+        posterUrl={movie.posterUrl}
+        posterAlt={movie.title}
+        rating={logRating}
+        onRatingChange={setLogRating}
+        note={logNote}
+        onNoteChange={setLogNote}
+        error={logError}
+        submitting={logging}
+        submitLabel="Log it"
+        submitBusyLabel="Logging..."
+        onSubmit={handleLogMovie}
+      />
 
       <RecommendDialog
         open={recommendOpen}
