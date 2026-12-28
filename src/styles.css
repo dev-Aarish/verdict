@@ -284,6 +284,81 @@
   }
 }
 
+/* Signature clapperboard loader (matches mobile ClapperLoader timings) */
+@keyframes clapper-stick-clap {
+  0% {
+    transform: rotate(0deg);
+  }
+  44% {
+    transform: rotate(-36deg);
+  }
+  68% {
+    transform: rotate(0deg);
+  }
+  76% {
+    transform: rotate(-2.5deg);
+  }
+  84% {
+    transform: rotate(0.5deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes clapper-board-recoil {
+  0% {
+    transform: rotate(-3deg) translateY(0px);
+  }
+  68% {
+    transform: rotate(-3deg) translateY(0px);
+  }
+  74% {
+    transform: rotate(-1.7deg) translateY(1.8px);
+  }
+  82% {
+    transform: rotate(-4deg) translateY(-0.8px);
+  }
+  90% {
+    transform: rotate(-2.6deg) translateY(0.3px);
+  }
+  100% {
+    transform: rotate(-3deg) translateY(0px);
+  }
+}
+
+@keyframes clapper-reduced-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.clapper-board {
+  transform: rotate(-3deg);
+  will-change: transform, opacity;
+  animation: clapper-board-recoil 560ms linear infinite;
+}
+
+.clapper-stick {
+  transform: rotate(0deg);
+  will-change: transform;
+  animation: clapper-stick-clap 560ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .clapper-board {
+    animation: clapper-reduced-pulse 1800ms cubic-bezier(0.77, 0, 0.175, 1) infinite;
+  }
+
+  .clapper-stick {
+    animation: none;
+  }
+}
+
 /* Credits-roll marquee */
 @keyframes credits-roll {
   0% {
