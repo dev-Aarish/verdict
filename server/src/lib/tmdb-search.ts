@@ -3,21 +3,113 @@ import { config } from "../config.js";
 const TMDB_BASE = "https://api.themoviedb.org/3";
 export const TMDB_IMAGE = "https://image.tmdb.org/t/p/w500";
 
-export async function tmdbFetch(path: string): Promise<any | null> {
-  const key = config.tmdbApiKey;
-  if (!key) return null;
-  try {
-    const url = new URL(`${TMDB_BASE}${path}`);
-    url.searchParams.set("api_key", key);
-    if (!url.searchParams.has("language")) {
-      url.searchParams.set("language", "en-US");
-    }
-    const res = await fetch(url.toString(), { signal: AbortSignal.timeout(6000) });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
+const EXTERNAL_ID_CACHE_MAX = 5000;
+const EXTERNAL_ID_CONCURRENCY = 6;
+const TMDB_RETRY_BACKOFF_MS = 300;
+const externalIdCache = new Map<number, string>();
+
+function getCachedImdbId(tmdbId: number): string | undefined {
+  const cached = externalIdCache.get(tmdbId);
+  if (cached !== undefined) {
+    // Refresh insertion order for simple LRU behavior
+    externalIdCache.delete(tmdbId);
+    externalIdCache.set(tmdbId, cached);
   }
+  return cached;
+}
+
+function setCachedImdbId(tmdbId: number, imdbId: string): void {
+  if (externalIdCache.has(tmdbId)) {
+    externalIdCache.delete(tmdbId);
+  } else if (externalIdCache.size >= EXTERNAL_ID_CACHE_MAX) {
+    const oldestKey = externalIdCache.keys().next().value;
+    if (oldestKey !== undefined) externalIdCache.delete(oldestKey);
+  }
+  externalIdCache.set(tmdbId, imdbId);
+}
+
+interface TmdbFetchOutcome {
+  ok: boolean;
+  status?: number;
+  data: any | null;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+async function tmdbFetchResult(path: string, retries = 1): Promise<TmdbFetchOutcome> {
+  const key = config.tmdbApiKey;
+  if (!key) return { ok: false, data: null };
+
+  const url = new URL(`${TMDB_BASE}${path}`);
+  url.searchParams.set("api_key", key);
+  if (!url.searchParams.has("language")) {
+    url.searchParams.set("language", "en-US");
+  }
+  const safePath = path.split("?")[0];
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url.toString(), { signal: AbortSignal.timeout(6000) });
+      if (res.ok) {
+        return { ok: true, status: res.status, data: await res.json() };
+      }
+
+      if (isRetryableStatus(res.status) && attempt < retries) {
+        const retryAfterRaw = Number(res.headers.get("retry-after"));
+        const delayMs =
+          Number.isFinite(retryAfterRaw) && retryAfterRaw > 0
+            ? Math.min(retryAfterRaw * 1000, 1000)
+            : TMDB_RETRY_BACKOFF_MS;
+        await sleep(delayMs);
+        continue;
+      }
+
+      console.warn(`[tmdb] ${safePath} returned HTTP ${res.status}`);
+      return { ok: false, status: res.status, data: null };
+    } catch (err) {
+      if (attempt < retries) {
+        await sleep(TMDB_RETRY_BACKOFF_MS);
+        continue;
+      }
+      console.warn(
+        `[tmdb] ${safePath} failed:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      return { ok: false, data: null };
+    }
+  }
+
+  return { ok: false, data: null };
+}
+
+export async function tmdbFetch(path: string): Promise<any | null> {
+  const outcome = await tmdbFetchResult(path);
+  return outcome.ok ? outcome.data : null;
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const current = nextIndex++;
+      results[current] = await worker(items[current]);
+    }
+  });
+
+  await Promise.all(runners);
+  return results;
 }
 
 export interface TmdbSearchItem {
@@ -281,12 +373,9 @@ interface CandidateMovie {
   sources: Set<string>;
 }
 
-/**
- * Resolves TMDb items by fetching external IDs (IMDb ID) and formatting to OmdbShapedSearchResult.
- */
-export async function resolveTmdbItems(
+async function resolveTmdbItemsWithMeta(
   rawItems: TmdbSearchItem[],
-): Promise<OmdbShapedSearchResult[]> {
+): Promise<{ results: OmdbShapedSearchResult[]; failedCount: number }> {
   const seenIds = new Set<number>();
   const uniqueItems = rawItems.filter((item) => {
     if (!item.id || seenIds.has(item.id)) return false;
@@ -294,10 +383,24 @@ export async function resolveTmdbItems(
     return true;
   });
 
-  const resolved = await Promise.all(
-    uniqueItems.map(async (item) => {
-      const ext = await tmdbFetch(`/movie/${item.id}/external_ids`);
-      const imdbID = ext?.imdb_id;
+  let failedCount = 0;
+
+  const resolved = await mapWithConcurrency(
+    uniqueItems,
+    EXTERNAL_ID_CONCURRENCY,
+    async (item) => {
+      let imdbID = getCachedImdbId(item.id);
+      if (!imdbID) {
+        const outcome = await tmdbFetchResult(`/movie/${item.id}/external_ids`, 1);
+        if (!outcome.ok) {
+          failedCount++;
+          return null;
+        }
+        imdbID = outcome.data?.imdb_id || undefined;
+        if (imdbID) {
+          setCachedImdbId(item.id, imdbID);
+        }
+      }
       if (!imdbID) return null;
 
       const genresStr =
@@ -324,10 +427,23 @@ export async function resolveTmdbItems(
         voteCount: item.vote_count || null,
         language: item.original_language ? item.original_language.toUpperCase() : null,
       };
-    }),
+    },
   );
 
-  return resolved.filter((r): r is OmdbShapedSearchResult => r !== null);
+  return {
+    results: resolved.filter((r): r is OmdbShapedSearchResult => r !== null),
+    failedCount,
+  };
+}
+
+/**
+ * Resolves TMDb items by fetching external IDs (IMDb ID) and formatting to OmdbShapedSearchResult.
+ */
+export async function resolveTmdbItems(
+  rawItems: TmdbSearchItem[],
+): Promise<OmdbShapedSearchResult[]> {
+  const { results } = await resolveTmdbItemsWithMeta(rawItems);
+  return results;
 }
 
 /**
@@ -359,12 +475,17 @@ export async function searchTmdb(
       discoverUrl += `&with_keywords=${categoryMatch.keywordId}`;
     }
 
-    const discoverData = await tmdbFetch(discoverUrl);
+    const discoverOutcome = await tmdbFetchResult(discoverUrl);
+    if (!discoverOutcome.ok) return null;
+    const discoverData = discoverOutcome.data;
     const rawItems: TmdbSearchItem[] = discoverData?.results || [];
     const totalResults = discoverData?.total_results || 0;
     const totalPages = Math.min(discoverData?.total_pages || 1, 500);
 
-    const resolved = await resolveTmdbItems(rawItems);
+    const { results: resolved, failedCount } = await resolveTmdbItemsWithMeta(rawItems);
+    if (rawItems.length > 0 && resolved.length === 0 && failedCount > 0) {
+      return null;
+    }
     return {
       results: resolved,
       totalResults,
@@ -380,25 +501,28 @@ export async function searchTmdb(
 
   // On page > 1 with normal text search, standard paginated search:
   if (page > 1 && !categoryMatch) {
-    const data = await tmdbFetch(
+    const outcome = await tmdbFetchResult(
       `/search/movie?query=${encodeURIComponent(trimmedQuery)}&page=${page}&include_adult=false`,
     );
-    if (!data?.results) return null;
-    const resolved = await resolveTmdbItems(data.results);
+    if (!outcome.ok || !outcome.data?.results) return null;
+    const { results: resolved, failedCount } = await resolveTmdbItemsWithMeta(outcome.data.results);
+    if (outcome.data.results.length > 0 && resolved.length === 0 && failedCount > 0) {
+      return null;
+    }
     return {
       results: resolved,
-      totalResults: data.total_results || 0,
-      totalPages: Math.min(data.total_pages || 1, 500),
+      totalResults: outcome.data.total_results || 0,
+      totalPages: Math.min(outcome.data.total_pages || 1, 500),
     };
   }
 
   // Parallel dimensional discovery for page 1 (or category-matched paginated searches):
-  const [titleData, personCandidates, discoverData] = await Promise.all([
+  const [titleOutcome, personCandidates, discoverOutcome] = await Promise.all([
     trimmedQuery
-      ? tmdbFetch(
+      ? tmdbFetchResult(
           `/search/movie?query=${encodeURIComponent(trimmedQuery)}&page=${page}&include_adult=false`,
         )
-      : Promise.resolve(null),
+      : Promise.resolve({ ok: true, data: null } as TmdbFetchOutcome),
     trimmedQuery ? searchTmdbPeopleCredits(trimmedQuery) : Promise.resolve([]),
     categoryMatch
       ? (async () => {
@@ -409,10 +533,12 @@ export async function searchTmdb(
           if (categoryMatch.keywordId) {
             discoverUrl += `&with_keywords=${categoryMatch.keywordId}`;
           }
-          return await tmdbFetch(discoverUrl);
+          return await tmdbFetchResult(discoverUrl);
         })()
-      : Promise.resolve(null),
+      : Promise.resolve({ ok: true, data: null } as TmdbFetchOutcome),
   ]);
+  const titleData = titleOutcome.ok ? titleOutcome.data : null;
+  const discoverData = discoverOutcome.ok ? discoverOutcome.data : null;
 
   const candidateMap = new Map<number, CandidateMovie>();
 
@@ -508,6 +634,10 @@ export async function searchTmdb(
   );
 
   if (sortedCandidates.length === 0) {
+    // Distinguish an upstream TMDb failure from a genuine zero-results query.
+    if ((trimmedQuery && !titleOutcome.ok) || (categoryMatch && !discoverOutcome.ok)) {
+      return null;
+    }
     return {
       results: [],
       totalResults: 0,
@@ -519,7 +649,12 @@ export async function searchTmdb(
   const startIndex = (page - 1) * PAGE_SIZE;
   const pageCandidates = sortedCandidates.slice(startIndex, startIndex + PAGE_SIZE + 10);
 
-  const resolved = await resolveTmdbItems(pageCandidates.map((c) => c.item));
+  const { results: resolved, failedCount } = await resolveTmdbItemsWithMeta(
+    pageCandidates.map((c) => c.item),
+  );
+  if (pageCandidates.length > 0 && resolved.length === 0 && failedCount > 0) {
+    return null;
+  }
   const pageResults = resolved.slice(0, PAGE_SIZE);
 
   const totalResults = Math.max(

@@ -330,11 +330,13 @@ export async function fetchTmdbDetailByImdbId(
 
 let tmdbReachable: boolean | null = null;
 let lastTmdbCheckTime = 0;
-const TMDB_CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+const TMDB_OK_CACHE_MS = 5 * 60 * 1000; // 5 minutes when reachable
+const TMDB_FAIL_CACHE_MS = 15 * 1000; // 15 seconds when unreachable so transient blips recover fast
 
 export async function checkTmdbReachable(): Promise<boolean> {
   const now = Date.now();
-  if (tmdbReachable !== null && now - lastTmdbCheckTime < TMDB_CHECK_INTERVAL_MS) {
+  const ttl = tmdbReachable ? TMDB_OK_CACHE_MS : TMDB_FAIL_CACHE_MS;
+  if (tmdbReachable !== null && now - lastTmdbCheckTime < ttl) {
     return tmdbReachable;
   }
   const key = config.tmdbApiKey;
@@ -345,9 +347,13 @@ export async function checkTmdbReachable(): Promise<boolean> {
   }
   try {
     const testUrl = `https://api.themoviedb.org/3/configuration?api_key=${key}`;
-    const res = await fetch(testUrl, { signal: AbortSignal.timeout(2000) });
+    const res = await fetch(testUrl, { signal: AbortSignal.timeout(3500) });
     tmdbReachable = res.ok;
-  } catch {
+    if (!res.ok) {
+      console.warn(`[tmdb] Reachability check returned HTTP ${res.status}`);
+    }
+  } catch (err) {
+    console.warn("[tmdb] Reachability check failed:", err instanceof Error ? err.message : err);
     tmdbReachable = false;
   }
   lastTmdbCheckTime = now;
@@ -412,7 +418,11 @@ export async function searchOmdb(
       if (data.Error === "Too many results.") {
         return { results: [], totalResults: 0, totalPages: 0, error: "Too many results." };
       }
-      return { results: [], totalResults: 0, totalPages: 0 };
+      if (data.Error === "Movie not found!") {
+        return { results: [], totalResults: 0, totalPages: 0 };
+      }
+      console.warn(`[omdb] Search error: ${data.Error || "Unknown error"}`);
+      return { results: [], totalResults: 0, totalPages: 0, error: data.Error || "Search failed" };
     }
 
     const totalResults = parseInt(data.totalResults || "0", 10) || 0;

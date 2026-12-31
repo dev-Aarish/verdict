@@ -184,26 +184,32 @@ moviesRouter.get("/search", async (req: Request, res: Response) => {
   if (isTmdbUp) {
     try {
       result = await searchTmdb(q, page, genreId, keywordId);
-    } catch {
+    } catch (err) {
+      console.error("[search] TMDb search threw:", err instanceof Error ? err.message : err);
       result = null;
     }
   }
 
-  // If TMDb is unreachable or returned no results for a text query, fallback to OMDb!
+  // If TMDb is unreachable, errored, or returned no results for a text query, fallback to OMDb!
   if (!result || (result.results.length === 0 && q.trim())) {
     const omdbResult = await searchOmdb(q, page);
-    if (omdbResult && (omdbResult.results.length > 0 || !result)) {
-      result = omdbResult;
+    if (omdbResult) {
+      if (omdbResult.results.length > 0 || !result || omdbResult.error === "Too many results.") {
+        result = omdbResult;
+      }
     }
   }
 
-  if (!result) {
+  if (
+    !result ||
+    (result.error && result.error !== "Too many results." && result.results.length === 0)
+  ) {
     res.json({
       results: [],
       totalResults: 0,
       totalPages: 0,
       page: 1,
-      error: "Search failed",
+      error: "Search temporarily unavailable. Please try again.",
     });
     return;
   }

@@ -43,6 +43,7 @@ function SearchPage() {
   const [results, setResults] = useState<SearchResult[]>(initialState?.results ?? []);
   const [userResults, setUserResults] = useState<UserResult[]>(initialState?.userResults ?? []);
   const [loading, setLoading] = useState(false);
+  const [debouncing, setDebouncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedMovie, setSelectedMovie] = useState<SearchResult | null>(null);
   const [rating, setRating] = useState([7]);
@@ -58,6 +59,7 @@ function SearchPage() {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestIdRef = useRef(0);
   const lastQueryRef = useRef(initialState?.query ?? "");
+  const didInitFromUrlRef = useRef(false);
 
   useEffect(() => {
     if (!user) {
@@ -84,6 +86,7 @@ function SearchPage() {
   const doSearch = useCallback(
     async (q: string, page: number, currentTab: Tab = tab) => {
       const id = ++requestIdRef.current;
+      setDebouncing(false);
       setLoading(true);
       setError(null);
 
@@ -95,15 +98,19 @@ function SearchPage() {
           setResults([]);
           setTotalPages(0);
           setTotalResults(0);
-          setPersistedSearch({
-            tab: "people",
-            query: q,
-            results: [],
-            userResults: res.users,
-            currentPage: 1,
-            totalPages: 1,
-            totalResults: res.users.length,
-          });
+          if (res.users.length > 0) {
+            setPersistedSearch({
+              tab: "people",
+              query: q,
+              results: [],
+              userResults: res.users,
+              currentPage: 1,
+              totalPages: 1,
+              totalResults: res.users.length,
+            });
+          } else {
+            clearPersistedSearch();
+          }
           updateSearchUrl(q, "people", 1);
         } else {
           const res = await searchMoviesFn({ data: { query: q, page } });
@@ -112,9 +119,11 @@ function SearchPage() {
             setResults([]);
             setTotalPages(0);
             setTotalResults(0);
-            if (res.error === "Too many results.") {
-              setError("Too many results. Try a more specific title.");
-            }
+            setError(
+              res.error === "Too many results."
+                ? "Too many results. Try a more specific title."
+                : res.error,
+            );
             clearPersistedSearch();
             updateSearchUrl(q, "films", 1);
           } else {
@@ -122,15 +131,20 @@ function SearchPage() {
             setCurrentPage(res.page);
             setTotalPages(res.totalPages);
             setTotalResults(res.totalResults);
-            setPersistedSearch({
-              tab: "films",
-              query: q,
-              results: res.results,
-              userResults: [],
-              currentPage: res.page,
-              totalPages: res.totalPages,
-              totalResults: res.totalResults,
-            });
+            if (res.results.length > 0) {
+              setPersistedSearch({
+                tab: "films",
+                query: q,
+                results: res.results,
+                userResults: [],
+                currentPage: res.page,
+                totalPages: res.totalPages,
+                totalResults: res.totalResults,
+              });
+            } else {
+              // Don't cache empty results so a page refresh always retries.
+              clearPersistedSearch();
+            }
             updateSearchUrl(q, "films", res.page);
           }
         }
@@ -148,7 +162,8 @@ function SearchPage() {
   );
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || didInitFromUrlRef.current) return;
+    didInitFromUrlRef.current = true;
     const params = new URLSearchParams(window.location.search);
     const qParam = params.get("q");
     const tabParam = params.get("tab") === "people" ? "people" : "films";
@@ -156,7 +171,11 @@ function SearchPage() {
 
     if (qParam && qParam.trim().length >= (tabParam === "people" ? 1 : 3)) {
       const trimmed = qParam.trim();
-      if (trimmed !== lastQueryRef.current) {
+      const hasCachedResults =
+        tabParam === "people"
+          ? Boolean(initialState?.userResults?.length)
+          : Boolean(initialState?.results?.length);
+      if (trimmed !== lastQueryRef.current || !hasCachedResults) {
         setQuery(trimmed);
         setTab(tabParam);
         lastQueryRef.current = trimmed;
@@ -175,8 +194,12 @@ function SearchPage() {
       if (timerRef.current) clearTimeout(timerRef.current);
 
       const minChars = tab === "people" ? 1 : 3;
+      const trimmed = q.trim();
 
-      if (q.length < minChars) {
+      if (trimmed.length < minChars) {
+        requestIdRef.current++;
+        setLoading(false);
+        setDebouncing(false);
         setResults([]);
         setUserResults([]);
         setTotalPages(0);
@@ -187,15 +210,19 @@ function SearchPage() {
         return;
       }
 
-      lastQueryRef.current = q;
+      lastQueryRef.current = trimmed;
+      setDebouncing(true);
       timerRef.current = setTimeout(() => {
-        doSearch(q, 1, tab);
+        doSearch(trimmed, 1, tab);
       }, 300);
     },
     [doSearch, tab],
   );
 
   const handleClear = useCallback(() => {
+    requestIdRef.current++;
+    setLoading(false);
+    setDebouncing(false);
     setQuery("");
     setResults([]);
     setUserResults([]);
@@ -283,6 +310,9 @@ function SearchPage() {
           <button
             onClick={() => {
               if (tab === "films") return;
+              requestIdRef.current++;
+              setLoading(false);
+              setDebouncing(false);
               setTab("films");
               setQuery("");
               setResults([]);
@@ -304,6 +334,9 @@ function SearchPage() {
           <button
             onClick={() => {
               if (tab === "people") return;
+              requestIdRef.current++;
+              setLoading(false);
+              setDebouncing(false);
               setTab("people");
               setQuery("");
               setResults([]);
@@ -359,29 +392,50 @@ function SearchPage() {
         )}
 
         <div className="mt-8 min-h-[200px]">
-          {loading && <p className="text-caption text-dust text-center py-12">Searching...</p>}
+          {(loading || debouncing) && (
+            <p className="text-caption text-dust text-center py-12">Searching...</p>
+          )}
 
-          {error && <p className="text-caption text-marquee-red text-center py-12">{error}</p>}
-
-          {!loading && !error && tab === "films" && query.length >= 3 && results.length === 0 && (
-            <p className="text-caption text-dust text-center py-12">No films found.</p>
+          {error && (
+            <div className="py-12 text-center">
+              <p className="text-caption text-marquee-red">{error}</p>
+              {query.trim().length >= (tab === "people" ? 1 : 3) && (
+                <button
+                  type="button"
+                  onClick={() => doSearch(query.trim(), currentPage, tab)}
+                  className="mt-4 border border-brass px-4 py-2 text-caption text-brass hover:bg-brass hover:text-ink transition-colors cursor-pointer"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
           )}
 
           {!loading &&
+            !debouncing &&
+            !error &&
+            tab === "films" &&
+            query.trim().length >= 3 &&
+            results.length === 0 && (
+              <p className="text-caption text-dust text-center py-12">No films found.</p>
+            )}
+
+          {!loading &&
+            !debouncing &&
             !error &&
             tab === "people" &&
-            query.length >= 1 &&
+            query.trim().length >= 1 &&
             userResults.length === 0 && (
               <p className="text-caption text-dust text-center py-12">No users found.</p>
             )}
 
-          {!loading && tab === "films" && query.length < 3 && (
+          {!loading && !debouncing && tab === "films" && query.trim().length < 3 && (
             <p className="text-caption text-dust text-center py-12">
               Type at least three characters to search.
             </p>
           )}
 
-          {!loading && tab === "people" && query.length < 1 && (
+          {!loading && !debouncing && tab === "people" && query.trim().length < 1 && (
             <p className="text-caption text-dust text-center py-12">Type a username to search.</p>
           )}
 
