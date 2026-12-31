@@ -108,9 +108,9 @@ const MAX_ABOUT_LENGTH = 200;
 
 function ProfileLoader() {
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="fixed inset-0 flex flex-col overflow-hidden pb-[calc(3.75rem+env(safe-area-inset-bottom))] md:pb-0">
       <TopBar />
-      <main className="flex flex-1 items-center justify-center px-5 py-20">
+      <main className="flex flex-1 items-center justify-center px-5">
         <ClapperLoader size="lg" />
       </main>
     </div>
