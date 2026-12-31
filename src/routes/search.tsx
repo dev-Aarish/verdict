@@ -357,26 +357,28 @@ function SearchPage() {
           </button>
         </div>
 
-        <div className="hairline relative mt-6 pb-6">
-          <input
-            ref={inputRef}
-            type="text"
-            placeholder={tab === "films" ? "Search by title..." : "Search by username..."}
-            value={query}
-            onChange={(e) => handleSearch(e.target.value)}
-            className="w-full border-0 border-b border-dust/30 bg-transparent py-3 pr-10 text-lg text-paper placeholder-dust/50 outline-none transition-colors focus:border-brass font-display md:py-4 md:text-2xl"
-            autoFocus={!hasInitialResults.current}
-          />
-          {query.length > 0 && (
-            <button
-              type="button"
-              onClick={handleClear}
-              className="absolute right-0 top-1/2 -translate-y-1/2 p-2 text-dust hover:text-paper cursor-pointer transition-colors"
-              aria-label="Clear search"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          )}
+        <div className="hairline mt-6 pb-6">
+          <div className="relative">
+            <input
+              ref={inputRef}
+              type="text"
+              placeholder={tab === "films" ? "Search by title..." : "Search by username..."}
+              value={query}
+              onChange={(e) => handleSearch(e.target.value)}
+              className="w-full border-0 border-b border-dust/30 bg-transparent py-3 pr-10 text-lg text-paper placeholder-dust/50 outline-none transition-colors focus:border-brass font-display md:py-4 md:text-2xl"
+              autoFocus={!hasInitialResults.current}
+            />
+            {query.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClear}
+                className="absolute right-0 top-1/2 -translate-y-1/2 p-2 text-dust hover:text-paper cursor-pointer transition-colors"
+                aria-label="Clear search"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {!user && tab === "films" && (
