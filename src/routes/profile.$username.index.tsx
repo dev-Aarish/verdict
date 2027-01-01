@@ -747,6 +747,7 @@ function ProfilePage() {
   }, [currentPage]);
 
   const filmCount = entries?.length || 0;
+  const watchlistCount = visibleWatchlist?.filter((e) => e.movie).length ?? 0;
   const dna = entries && entries.length > 0 ? computeGenreDna(entries) : null;
   const avgRating =
     entries && entries.length > 0
@@ -1502,12 +1503,19 @@ function ProfilePage() {
         )}
 
         <section className="hairline mt-10 pt-8">
-          <div className="flex items-center justify-between mb-6">
-            <h2 className="text-card-title text-paper">Worth Your Time</h2>
-            {isOwn && (visibleWatchlist?.length ?? 0) > 0 && (
+          <div className="flex items-center justify-between gap-3 mb-6">
+            <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+              <h2 className="text-card-title text-paper">Worth Your Time</h2>
+              {watchlistCount > 0 && (
+                <span className="text-caption text-paper/50 tabular-nums whitespace-nowrap">
+                  ({watchlistCount} {watchlistCount === 1 ? "movie" : "movies"})
+                </span>
+              )}
+            </div>
+            {isOwn && watchlistCount > 0 && (
               <Link
                 to="/search"
-                className="text-caption text-brass/70 hover:text-brass transition-colors"
+                className="text-caption text-brass/70 hover:text-brass transition-colors whitespace-nowrap"
               >
                 + Add more
               </Link>
