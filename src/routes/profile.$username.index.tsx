@@ -1503,7 +1503,7 @@ function ProfilePage() {
         )}
 
         <section className="hairline mt-10 pt-8">
-          <div className="flex items-center justify-between gap-3 mb-6">
+          <div className="flex items-baseline justify-between gap-3 mb-6">
             <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
               <h2 className="text-card-title text-paper">Worth Your Time</h2>
               {watchlistCount > 0 && (
